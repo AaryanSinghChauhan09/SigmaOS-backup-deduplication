@@ -1,164 +1,207 @@
-//! SigmaOS-backup-deduplication — CLI over the persistent backup store.
+//! SigmaOS-backup-deduplication — CLI over the chunk store.
 //!
 //! Commands:
-//!   backup add <id> <name> [kind] [detail]
-//!   backup list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   backup <src> <repo> [name] [--exclude PAT]...   dedup backup
+//!   restore <repo> <manifest> <dest>                restore
+//!   verify <repo> <manifest>                        verify chunks
+//!   list <repo>                                     list manifests
+//!   files <repo> <manifest>                         list files+chunks
+//!   status <repo>                                   repo stats
+//!   chunks <repo>                                   chunk count by prefix
+//!   gc <repo>                                       delete unreferenced chunks
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_BACKUP_DEDUPLICATION_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/backup-deduplication.db`.
+//! `repo` defaults to $SIGMAOS_DEDUP_REPO or
+//! ~/.local/share/sigmaos/backup-dedup/repo.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use backup_deduplication::{Backup, BackupDeduplication, Event};
+use backup_deduplication::{
+    backup, chunk_listing, files_of, gc, list_manifests, manifest_stats, restore, status,
+    timestamp, verify,
+};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-backup-deduplication: {msg}");
-    ExitCode::FAILURE
+    eprintln!("sigmaos-dedup: {msg}");
+    ExitCode::from(1)
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-backup-deduplication [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 backup add <id> <name> [kind] [detail]\n\
-         \x20 backup list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
+fn usage() -> ExitCode {
+    eprintln!("usage: sigmaos-dedup <backup|restore|verify|list|files|status|chunks|gc> ...");
+    ExitCode::from(2)
 }
 
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_BACKUP_DEDUPLICATION_STORE")
+fn default_repo() -> PathBuf {
+    std::env::var("SIGMAOS_DEDUP_REPO")
         .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/backup-deduplication.db"))
-        })
-        .or_else(|| {
+        .unwrap_or_else(|_| {
             std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/backup-deduplication.db"))
+                .map(|h| PathBuf::from(h).join(".local/share/sigmaos/backup-dedup/repo"))
+                .unwrap_or_else(|_| PathBuf::from("/tmp/sigmaos-dedup-repo"))
         })
-        .unwrap_or_else(|| PathBuf::from("backup-deduplication.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
+}
+
+/// Extract --exclude PAT / --exclude=PAT pairs from args.
+fn excludes_of(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(v) = args[i].strip_prefix("--exclude=") {
+            out.push(v.to_string());
+            i += 1;
+        } else if args[i] == "--exclude" {
+            if let Some(v) = args.get(i + 1) {
+                out.push(v.clone());
+                i += 2;
+            } else {
+                i += 1;
             }
         } else {
-            rest.push(a.clone());
+            i += 1;
         }
     }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    out
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some(cmd) = args.first() else {
+        return usage();
     };
-    let mut store = match BackupDeduplication::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "backup" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_backup(Backup {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    match cmd.as_str() {
+        "backup" => {
+            let (Some(src), Some(repo_s)) = (args.get(1), args.get(2)) else {
+                return usage();
+            };
+            // optional manifest name = first positional after repo that
+            // isn't an --exclude flag or its value
+            let mut name = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--exclude" => i += 2,
+                    a if a.starts_with("--exclude=") => i += 1,
+                    a if a.starts_with("--") => i += 1,
+                    a => {
+                        name = Some(a.to_string());
+                        break;
+                    }
                 }
             }
-            Some("list") => {
-                for it in store.backups() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
+            let name = name.unwrap_or_else(timestamp);
+            let excludes = excludes_of(&args);
+            match backup(Path::new(src), Path::new(repo_s), &name, &excludes) {
+                Ok((m, stats)) => {
+                    println!(
+                        "{}: {} files, {} scanned, {} chunks stored ({} B), {} deduped",
+                        m.name,
+                        stats.files,
+                        stats.bytes_scanned,
+                        stats.chunks_stored,
+                        stats.bytes_stored,
+                        stats.chunks_deduped
+                    );
+                    ExitCode::SUCCESS
                 }
+                Err(e) => fail(format!("backup failed: {e}")),
             }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        }
+        "restore" => {
+            let (Some(repo_s), Some(name), Some(dest)) = (args.get(1), args.get(2), args.get(3))
+            else {
+                return usage();
+            };
+            match restore(Path::new(repo_s), name, Path::new(dest)) {
+                Ok(n) => {
+                    println!("restored {n} files -> {dest}");
+                    ExitCode::SUCCESS
                 }
+                Err(e) => fail(format!("restore failed: {e}")),
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
+        }
+        "verify" => {
+            let (Some(repo_s), Some(name)) = (args.get(1), args.get(2)) else {
+                return usage();
+            };
+            match verify(Path::new(repo_s), name) {
+                Ok((ok, missing)) => {
+                    println!("{ok} chunks ok, {missing} missing");
+                    if missing == 0 {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    }
                 }
+                Err(e) => fail(format!("verify failed: {e}")),
             }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("backups: {}", store.backup_count());
-            println!("events: {}", store.event_count());
+        }
+        "list" => {
+            let repo = args.get(1).map(PathBuf::from).unwrap_or_else(default_repo);
+            match list_manifests(&repo) {
+                Ok(names) => {
+                    for n in names {
+                        match manifest_stats(&repo, &n) {
+                            Ok((total, unique)) => {
+                                println!("{n}\t{total} chunk-refs\t{unique} unique")
+                            }
+                            Err(_) => println!("{n}"),
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(format!("cannot list: {e}")),
+            }
+        }
+        "files" => {
+            let (Some(repo_s), Some(name)) = (args.get(1), args.get(2)) else {
+                return usage();
+            };
+            match files_of(Path::new(repo_s), name) {
+                Ok(files) => {
+                    for f in files {
+                        println!("{}\t{} B\t{} chunks", f.path, f.size, f.chunks.len());
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(format!("cannot list files: {e}")),
+            }
+        }
+        "status" => {
+            let repo = args.get(1).map(PathBuf::from).unwrap_or_else(default_repo);
+            match status(&repo) {
+                Ok((manifests, chunks, bytes)) => {
+                    println!("manifests: {manifests}");
+                    println!("chunks:    {chunks}");
+                    println!("chunk bytes:{bytes}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(format!("status failed: {e}")),
+            }
+        }
+        "chunks" => {
+            let repo = args.get(1).map(PathBuf::from).unwrap_or_else(default_repo);
+            match chunk_listing(&repo) {
+                Ok(map) => {
+                    let total: usize = map.values().sum();
+                    for (prefix, n) in map {
+                        println!("{prefix}*: {n}");
+                    }
+                    println!("total: {total}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(format!("chunks failed: {e}")),
+            }
+        }
+        "gc" => {
+            let repo = args.get(1).map(PathBuf::from).unwrap_or_else(default_repo);
+            match gc(&repo) {
+                Ok((deleted, freed)) => {
+                    println!("deleted {deleted} chunks, freed {freed} bytes");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(format!("gc failed: {e}")),
+            }
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
