@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn backup_dedup_restore_e2e() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("sigmaos-dedup-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let src = root.join("src");
@@ -760,7 +760,7 @@ mod tests {
 
     #[test]
     fn gc_removes_orphans() {
-        let _g = ENV_LOCK.lock().unwrap();
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("sigmaos-dedup-gc-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let src = root.join("src");
