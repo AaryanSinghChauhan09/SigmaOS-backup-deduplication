@@ -1,6 +1,6 @@
 ---
 name: sigmaos-backup-deduplication-maintenance
-description: Maintain SigmaOS-backup-deduplication (system): Backup Deduplication
+description: "Maintain SigmaOS-backup-deduplication (system): Backup Deduplication"
 ---
 
 # SigmaOS-backup-deduplication Maintenance & Parity Skill
