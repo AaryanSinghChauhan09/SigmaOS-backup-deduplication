@@ -7,7 +7,7 @@ description = "Backup Deduplication"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-backup-deduplication"]
 depends_on = []
 
 [maturity]
