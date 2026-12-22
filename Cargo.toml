@@ -3,7 +3,7 @@ name = "SigmaOS-backup-deduplication"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS backup-deduplication component - backup"
+description = "Backup deduplication — content-defined chunking and duplicate elimination"
 
 [lib]
 name = "backup_deduplication"
