@@ -4,7 +4,7 @@ Backup Deduplication
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-backup-deduplication`
 - **Maturity:** Implemented
 - **Language:** rust
 
