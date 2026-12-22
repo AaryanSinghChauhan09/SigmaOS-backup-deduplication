@@ -1,10 +1,10 @@
 # SigmaOS-backup-deduplication
 
-Backup Deduplication
+Backup deduplication — content-defined chunking and duplicate elimination
 
 ## Overview
 
-`SigmaOS-backup-deduplication` — Backup Deduplication. It follows the fleet-wide
+`SigmaOS-backup-deduplication` — Backup deduplication — content-defined chunking and duplicate elimination. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

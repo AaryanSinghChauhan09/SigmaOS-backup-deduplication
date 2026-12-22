@@ -3,7 +3,7 @@ name = "SigmaOS-backup-deduplication"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Backup Deduplication"
+description = "Backup deduplication — content-defined chunking and duplicate elimination"
 upstream = []
 
 [contract]

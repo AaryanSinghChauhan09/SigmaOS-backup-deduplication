@@ -1,6 +1,6 @@
 # SigmaOS-backup-deduplication
 
-- **Description:** Backup Deduplication
+- **Description:** Backup deduplication — content-defined chunking and duplicate elimination
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~988 non-empty LOC
 - **Tests:** `tests/` present

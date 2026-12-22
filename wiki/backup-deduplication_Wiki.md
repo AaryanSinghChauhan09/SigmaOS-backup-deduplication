@@ -1,6 +1,6 @@
 # SigmaOS-backup-deduplication Component Wiki
 
-Backup Deduplication
+Backup deduplication — content-defined chunking and duplicate elimination
 
 ## Component contract
 

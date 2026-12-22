@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Backup Deduplication
+- **Description:** Backup deduplication — content-defined chunking and duplicate elimination
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-backup-deduplication` · Version `0.1.0` · Kind `backup` · Category `Backup`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
